@@ -10,6 +10,14 @@ pub enum CpuError {
     InvalidValue,
     /// CPU execution has halted
     Halted,
+    /// Unknown mnemonic or malformed assembly statement
+    InvalidInstruction,
+    /// Referenced label was never declared
+    UndefinedLabel,
+    /// Label name was declared more than once
+    DuplicateLabel,
+    /// Execution paused because PC hit a debugger breakpoint
+    BreakpointHit,
 }
 
 impl fmt::Display for CpuError {
@@ -19,6 +27,10 @@ impl fmt::Display for CpuError {
             Self::InvalidAddress => write!(f, "Requested RAM address is out of bounds"),
             Self::InvalidValue => write!(f, "Value exceeds 2-bit quat range (must be 0..=3 or bit values 0/1)"),
             Self::Halted => write!(f, "CPU execution has halted"),
+            Self::InvalidInstruction => write!(f, "Invalid or unknown quaternary instruction"),
+            Self::UndefinedLabel => write!(f, "Referenced assembly label is undefined"),
+            Self::DuplicateLabel => write!(f, "Duplicate assembly label definition"),
+            Self::BreakpointHit => write!(f, "Execution stopped at debugger breakpoint"),
         }
     }
 }

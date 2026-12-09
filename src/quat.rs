@@ -71,6 +71,63 @@ impl Quat {
         let rotated = ((v >> s) | (v << (2 - s))) & 0b11;
         Self::from_u8_unchecked(rotated)
     }
+
+    /// Quaternary multiplication modulo 4 (`0..=3`).
+    pub const fn mul_quat(self, rhs: Self) -> Self {
+        let prod = (self.value() * rhs.value()) % 4;
+        Self::from_u8_unchecked(prod)
+    }
+
+    /// Quaternary integer division (`0..=3`).
+    /// Returns `Err(CpuError::InvalidValue)` on division by `Quat::Q0` (0).
+    pub fn div_quat(self, rhs: Self) -> Result<Self, CpuError> {
+        if rhs.value() == 0 {
+            return Err(CpuError::InvalidValue);
+        }
+        Ok(Self::from_u8_unchecked(self.value() / rhs.value()))
+    }
+
+    /// Quaternary remainder (`0..=3`).
+    /// Returns `Err(CpuError::InvalidValue)` on modulo by `Quat::Q0` (0).
+    pub fn rem_quat(self, rhs: Self) -> Result<Self, CpuError> {
+        if rhs.value() == 0 {
+            return Err(CpuError::InvalidValue);
+        }
+        Ok(Self::from_u8_unchecked(self.value() % rhs.value()))
+    }
+
+    /// Quaternary NAND (`!(a & b) & 0b11`).
+    pub const fn nand_quat(self, rhs: Self) -> Self {
+        Self::from_u8_unchecked((!(self.value() & rhs.value())) & 0b11)
+    }
+
+    /// Quaternary NOR (`!(a | b) & 0b11`).
+    pub const fn nor_quat(self, rhs: Self) -> Self {
+        Self::from_u8_unchecked((!(self.value() | rhs.value())) & 0b11)
+    }
+
+    /// Quaternary XNOR (`!(a ^ b) & 0b11`).
+    pub const fn xnor_quat(self, rhs: Self) -> Self {
+        Self::from_u8_unchecked((!(self.value() ^ rhs.value())) & 0b11)
+    }
+
+    /// Returns the smaller of two quaternary values (`0..=3`).
+    pub const fn min_quat(self, rhs: Self) -> Self {
+        if self.value() <= rhs.value() {
+            self
+        } else {
+            rhs
+        }
+    }
+
+    /// Returns the larger of two quaternary values (`0..=3`).
+    pub const fn max_quat(self, rhs: Self) -> Self {
+        if self.value() >= rhs.value() {
+            self
+        } else {
+            rhs
+        }
+    }
 }
 
 impl TryFrom<u8> for Quat {

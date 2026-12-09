@@ -32,6 +32,8 @@ mod tests {
     use crate::ram::Ram;
     use crate::cpu::QuatInstruction;
     use crate::cpu::CpuDebugger;
+    use std::sync::Mutex;
+    use std::sync::Arc;
 
     #[test]
     fn test_quat_conversion() {
@@ -538,5 +540,134 @@ fn test_multicore_simulation() {
         let restored_ram = QuatRam::from_bytes(16, &ram_bytes).unwrap();
         assert_eq!(restored_ram.read_bulk(0, 4).unwrap(), quats);
     }
+
+    #[test]
+fn test_beta_quat_alu_and_memory_benchmark() {
+    assert_eq!(Quat::Q2.mul_quat(Quat::Q3), Quat::Q2);
+    assert_eq!(Quat::Q3.div_quat(Quat::Q2).unwrap(), Quat::Q1);
+    assert_eq!(Quat::Q3.rem_quat(Quat::Q2).unwrap(), Quat::Q1);
+    assert_eq!(Quat::Q1.nand_quat(Quat::Q3), Quat::Q2);
+    assert_eq!(Quat::Q0.nor_quat(Quat::Q0), Quat::Q3);
+    assert_eq!(Quat::Q2.xnor_quat(Quat::Q2), Quat::Q3);
+    assert_eq!(Quat::Q1.min_quat(Quat::Q3), Quat::Q1);
+    assert_eq!(Quat::Q1.max_quat(Quat::Q3), Quat::Q3);
+    assert!(Quat::Q2.div_quat(Quat::Q0).is_err());
+    assert!(Quat::Q2.rem_quat(Quat::Q0).is_err());
+
+    let mut cpu = QuatCpu::new();
+    let mut ram = QuatRam::new(32);
+    cpu.load_immediate(0, Quat::Q2).unwrap();
+    cpu.load_immediate(1, Quat::Q3).unwrap();
+
+    let iterations = 500_000;
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let _ = cpu.mul_regs(0, 1, 2).unwrap();
+        let _ = cpu.div_regs(2, 1, 3).unwrap();
+        cpu.nand_regs(0, 1, 2).unwrap();
+        cpu.store_to_ram(&mut ram, 4, 2).unwrap();
+        cpu.load_from_ram(&ram, 4, 3).unwrap();
+    }
+    let duration = start.elapsed();
+
+    println!("\n[METRICS: Beta Quat ALU & RAM Load/Store]");
+    println!("  Iterations:       {}", iterations);
+    println!("  Total ops:        {} (5 ops per iteration)", iterations * 5);
+    println!("  Total time:       {:?}", duration);
+    println!(
+        "  Throughput:       {:.2} ops/sec",
+        (iterations * 5) as f64 / duration.as_secs_f64()
+    );
+
+    assert_eq!(cpu.registers[3], Quat::Q1);
+}
+
+#[test]
+fn test_beta_assembler_and_ram_execution_benchmark() {
+    let asm = Assembler;
+    let source = "
+        CONST TARGET = 0
+        START:
+          ADD R0, R0, R1
+          JNZ START
+    ";
+    let program = asm.assemble_program(source).unwrap();
+    assert!(!program.is_empty());
+
+    let mut ram = QuatRam::new(32);
+    ram.write_bulk(0, &program).unwrap();
+
+    let iterations = 100_000;
+    let start = Instant::now();
+    let mut total_steps = 0usize;
+
+    for _ in 0..iterations {
+        let mut cpu = QuatCpu::new();
+        cpu.load_immediate(0, Quat::Q1).unwrap();
+        cpu.load_immediate(1, Quat::Q1).unwrap();
+        let mut dbg = CpuDebugger::new(8);
+        let ran = cpu.run_program(&ram, Some(&mut dbg), 4).unwrap();
+        total_steps += ran;
+    }
+    let duration = start.elapsed();
+
+    println!("\n[METRICS: Two-Pass Assembler + RAM Program Execution]");
+    println!("  Iterations:       {}", iterations);
+    println!("  Total steps:      {}", total_steps);
+    println!("  Total time:       {:?}", duration);
+    println!(
+        "  Throughput:       {:.2} runs/sec ({:.2} steps/sec)",
+        iterations as f64 / duration.as_secs_f64(),
+        total_steps as f64 / duration.as_secs_f64()
+    );
+
+    assert!(total_steps > 0);
+}
+
+#[test]
+fn test_beta_multicore_and_ffi_benchmark() {
+    let mc = MultiCoreSystem;
+    let mut init_ram = StaticQuatRam::<64>::new(64).unwrap();
+    init_ram.write_quat(0, Quat::Q0).unwrap(); // NOP
+
+    let iterations = 10_000;
+    let start = Instant::now();
+
+    for _ in 0..iterations {
+        let dbg1 = Arc::new(Mutex::new(CpuDebugger::new(4)));
+        let dbg2 = Arc::new(Mutex::new(CpuDebugger::new(4)));
+        let (_c1, _c2, _final_ram) = mc
+            .run_cores_program_with_debugger(init_ram, 2, dbg1, dbg2)
+            .unwrap();
+
+        // SAFETY: `quat_ram_new` and `quat_cpu_new` return valid heap-allocated
+        // non-null pointers that are exclusively used here and freed before the next loop iteration.
+        unsafe {
+            let ram_ptr = quat_ram_new(16);
+            assert!(!ram_ptr.is_null());
+            let cpu_ptr = quat_cpu_new();
+            assert!(!cpu_ptr.is_null());
+
+            let status_reset = quat_cpu_reset(cpu_ptr);
+            assert_eq!(status_reset, FfiStatus::Ok as i32);
+
+            let mut out_q = CQuat::Q0;
+            let status_read = quat_ram_read_bulk(ram_ptr, 0, &mut out_q, 1);
+            assert_eq!(status_read, FfiStatus::Ok as i32);
+
+            quat_cpu_free(cpu_ptr);
+            quat_ram_free(ram_ptr);
+        }
+    }
+    let duration = start.elapsed();
+
+    println!("\n[METRICS: Multicore Debugger + Beta FFI Roundtrip]");
+    println!("  Iterations:       {}", iterations);
+    println!("  Total time:       {:?}", duration);
+    println!(
+        "  Throughput:       {:.2} cycles/sec",
+        iterations as f64 / duration.as_secs_f64()
+    );
+}
 
 }

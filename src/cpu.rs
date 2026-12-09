@@ -387,6 +387,300 @@ impl QuatCpu {
             halted,
         })
     }
+
+    /// Reads a 4-quat (8-bit) address starting at `addr` from `ram`.
+    fn read_quat_addr<R: Ram>(&self, ram: &R, addr: usize) -> Result<usize, CpuError> {
+        let mut val: usize = 0;
+        for offset in 0..4 {
+            let q = ram.read_quat(addr + offset)?;
+            val = (val << 2) | (q.value() as usize);
+        }
+        Ok(val)
+    }
+
+    /// Fetches and decodes a multi-quat instruction at `self.pc` from `ram`,
+    /// returning `(instruction, next_sequential_pc)`.
+    pub fn fetch_instruction<R: Ram>(
+        &self,
+        ram: &R,
+    ) -> Result<(QuatInstruction, usize), CpuError> {
+        if self.halted {
+            return Err(CpuError::Halted);
+        }
+
+        let opcode = ram.read_quat(self.pc)?;
+        match opcode {
+            Quat::Q0 => Ok((QuatInstruction::Nop, self.pc + 1)),
+            Quat::Q1 => {
+                let dest = ram.read_quat(self.pc + 1)?.value() as usize;
+                let src1 = ram.read_quat(self.pc + 2)?.value() as usize;
+                let src2 = ram.read_quat(self.pc + 3)?.value() as usize;
+                if dest >= 4 || src1 >= 4 || src2 >= 4 {
+                    return Err(CpuError::InvalidRegister);
+                }
+                Ok((QuatInstruction::Add { src1, src2, dest }, self.pc + 4))
+            }
+            Quat::Q2 => {
+                let dest = ram.read_quat(self.pc + 1)?.value() as usize;
+                let src1 = ram.read_quat(self.pc + 2)?.value() as usize;
+                let src2 = ram.read_quat(self.pc + 3)?.value() as usize;
+                if dest >= 4 || src1 >= 4 || src2 >= 4 {
+                    return Err(CpuError::InvalidRegister);
+                }
+                Ok((QuatInstruction::Sub { src1, src2, dest }, self.pc + 4))
+            }
+            Quat::Q3 => {
+                let target_addr = self.read_quat_addr(ram, self.pc + 1)?;
+                Ok((QuatInstruction::JumpIfNotZero { target_addr }, self.pc + 5))
+            }
+        }
+    }
+
+    /// Executes one full instruction from `ram`, advancing `pc` sequentially
+    /// or jumping to `target_addr` when `JumpIfNotZero` triggers and `!self.zero_flag`.
+    pub fn step_ram<R: Ram>(&mut self, ram: &R) -> Result<(), CpuError> {
+        let (instr, next_pc) = self.fetch_instruction(ram)?;
+        match instr {
+            QuatInstruction::Nop => {
+                self.pc = next_pc;
+            }
+            QuatInstruction::Add { src1, src2, dest } => {
+                let overflow = self.add(src1, src2, dest)?;
+                self.overflow_flag = overflow;
+                self.zero_flag = self.registers[dest] == Quat::Q0;
+                self.pc = next_pc;
+            }
+            QuatInstruction::Sub { src1, src2, dest } => {
+                let borrow = self.sub(src1, src2, dest)?;
+                self.overflow_flag = borrow;
+                self.zero_flag = self.registers[dest] == Quat::Q0;
+                self.pc = next_pc;
+            }
+            QuatInstruction::JumpIfNotZero { target_addr } => {
+                if !self.zero_flag {
+                    self.pc = target_addr;
+                } else {
+                    self.pc = next_pc;
+                }
+            }
+            QuatInstruction::Halt => {
+                self.halted = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Executes a single RAM-backed step with `CpuDebugger` integration:
+    /// checks breakpoints, records pre/post `CpuTrace`, and handles `Halted`.
+    pub fn step_ram_debug<R: Ram>(
+        &mut self,
+        ram: &R,
+        debugger: &mut CpuDebugger,
+        ignore_breakpoint_at_pc: bool,
+    ) -> Result<(), CpuError> {
+        if self.halted {
+            return Err(CpuError::Halted);
+        }
+        if !ignore_breakpoint_at_pc && debugger.has_breakpoint(self.pc) {
+            debugger.record(self.trace());
+            return Err(CpuError::BreakpointHit);
+        }
+
+        self.step_ram(ram)?;
+        debugger.record(self.trace());
+        Ok(())
+    }
+
+    /// Runs `step_ram_debug` up to `max_steps` until `Halt`, breakpoint, or error.
+    /// Returns the number of executed instructions.
+    pub fn run_program<R: Ram>(
+        &mut self,
+        ram: &R,
+        debugger: Option<&mut CpuDebugger>,
+        max_steps: usize,
+    ) -> Result<usize, CpuError> {
+        let mut executed = 0;
+        let mut dbg = debugger;
+        let mut ignore_bp = false;
+
+        for _ in 0..max_steps {
+            if self.halted {
+                break;
+            }
+            match dbg.as_deref_mut() {
+                Some(d) => {
+                    match self.step_ram_debug(ram, d, ignore_bp) {
+                        Ok(()) => {
+                            executed += 1;
+                            ignore_bp = false;
+                        }
+                        Err(CpuError::BreakpointHit) if executed == 0 && !ignore_bp => {
+                            // Allows stepping past a breakpoint on the first tick if needed
+                            return Err(CpuError::BreakpointHit);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                None => {
+                    self.step_ram(ram)?;
+                    executed += 1;
+                }
+            }
+        }
+        Ok(executed)
+    }
+
+    fn validate_reg_indices(&self, indices: &[usize]) -> Result<(), CpuError> {
+        if indices.iter().any(|&idx| idx >= self.registers.len()) {
+            return Err(CpuError::InvalidRegister);
+        }
+        Ok(())
+    }
+
+    fn commit_reg_result(
+        &mut self,
+        dest: usize,
+        val: Quat,
+        overflow: bool,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[dest])?;
+        self.registers[dest] = val;
+        self.overflow_flag = overflow;
+        self.zero_flag = val == Quat::Q0;
+        Ok(())
+    }
+
+    /// Multiplies `src1` and `src2` modulo 4, storing result in `dest`.
+    /// Sets `overflow_flag` if unreduced product `>= 4`.
+    pub fn mul_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<bool, CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let raw_prod = self.registers[src1].value() * self.registers[src2].value();
+        let overflow = raw_prod >= 4;
+        let res = self.registers[src1].mul_quat(self.registers[src2]);
+        self.commit_reg_result(dest, res, overflow)?;
+        Ok(overflow)
+    }
+
+    /// Divides `src1` by `src2` in quaternary domain (`0..=3`), storing result in `dest`.
+    pub fn div_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let res = self.registers[src1].div_quat(self.registers[src2])?;
+        self.commit_reg_result(dest, res, false)
+    }
+
+    /// Computes remainder of `src1` divided by `src2` (`0..=3`), storing result in `dest`.
+    pub fn rem_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let res = self.registers[src1].rem_quat(self.registers[src2])?;
+        self.commit_reg_result(dest, res, false)
+    }
+
+    pub fn nand_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let res = self.registers[src1].nand_quat(self.registers[src2]);
+        self.commit_reg_result(dest, res, false)
+    }
+
+    pub fn nor_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let res = self.registers[src1].nor_quat(self.registers[src2]);
+        self.commit_reg_result(dest, res, false)
+    }
+
+    pub fn xnor_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let res = self.registers[src1].xnor_quat(self.registers[src2]);
+        self.commit_reg_result(dest, res, false)
+    }
+
+    pub fn min_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let res = self.registers[src1].min_quat(self.registers[src2]);
+        self.commit_reg_result(dest, res, false)
+    }
+
+    pub fn max_regs(
+        &mut self,
+        src1: usize,
+        src2: usize,
+        dest: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src1, src2, dest])?;
+        let res = self.registers[src1].max_quat(self.registers[src2]);
+        self.commit_reg_result(dest, res, false)
+    }
+
+    /// Fixed left-rotation of register `src` into `dest` updating flags consistently.
+    pub fn rotl_reg_fixed(
+        &mut self,
+        src: usize,
+        dest: usize,
+        shift: u32,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[src, dest])?;
+        let rotated = self.registers[src].rotl_quat(shift);
+        self.commit_reg_result(dest, rotated, false)
+    }
+
+    /// Loads a `Quat` from `ram_addr` into register `reg` and updates `zero_flag`.
+    pub fn load_from_ram<R: Ram>(
+        &mut self,
+        ram: &R,
+        ram_addr: usize,
+        reg: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[reg])?;
+        let val = ram.read_quat(ram_addr)?;
+        self.registers[reg] = val;
+        self.zero_flag = val == Quat::Q0;
+        Ok(())
+    }
+
+    /// Stores the `Quat` in register `reg` into `ram_addr`.
+    pub fn store_to_ram<R: Ram>(
+        &self,
+        ram: &mut R,
+        ram_addr: usize,
+        reg: usize,
+    ) -> Result<(), CpuError> {
+        self.validate_reg_indices(&[reg])?;
+        ram.write_quat(ram_addr, self.registers[reg])
+    }
 }
 
 impl Default for QuatCpu {

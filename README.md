@@ -25,6 +25,66 @@ Designed to be hardware-agnostic, crash-proof, and fully optimized using ultra-f
 * **Breakpoints & Step History (`CpuDebugger`):** Tracks recent `CpuTrace` snapshots and supports address breakpoints during stepped execution.
 * **State Serialization & Restore:** Provides compact byte serialization and restoration (`to_bytes` / `from_bytes`) for `QuatRam`, `StaticQuatRam`, and `QuatCpu`.
 * **Expanded FFI Status & Controls:** Introduces `FfiStatus` error codes and C-ABI functions for bulk RAM writes, CPU reset, and halt state inspection/control.
+* **Property-Based Testing:** Randomized invariant checks (`proptest`) verifying `Quat` arithmetic, RAM bounds and isolation, CPU snapshot/trace roundtrips, and FFI behavior.
+* **Two-Pass Assembler & Labels:** Supports constants, named labels, and inline `;` comments in `Assembler::assemble_with_labels`, paired with string disassembly via `disassemble_to_string`.
+* **Multi-Core Execution & Debugging:** Coordinates multi-core execution over shared memory (`MultiCoreSystem`) alongside `CpuDebugger` breakpoints and step trace history.
+* **Extended C/C#/FFI Controls:** Exposes `FfiStatus` error codes and `extern "C"` functions for bulk RAM writes, CPU reset, and halt-state inspection.
+* **Runnable Demos & Safety Docs:** Provides end-to-end examples (`examples/`) and dedicated `Safety.md` documentation covering `unsafe` contracts, aliasing rules, and `FfiStatus` handling.
+
+---
+
+### QuatRam & QuatCpu FFI Safety Overview
+
+`quat_ram/src/ffi.rs` exposes a C-compatible (`extern "C"`) interface for allocating, freeing, reading, writing, and stepping quaternary RAM (`QuatRam`) and CPU (`QuatCpu`) instances (`quat_ram_new`, `quat_ram_free`, `quat_ram_write`, `quat_ram_read`, `quat_ram_write_bulk`, `quat_cpu_new`, `quat_cpu_free`, `quat_cpu_step`, `quat_cpu_get_register`, `quat_cpu_reset`, `quat_cpu_halt`, `quat_cpu_is_halted`).
+
+- **RAM API**: Creates/frees heap-boxed `QuatRam` pointers, writes single or bulk `CQuat` values (`quat_ram_write`, `quat_ram_write_bulk`), and reads single `CQuat` values (`quat_ram_read`).
+- **CPU API**: Creates/frees heap-boxed `QuatCpu` pointers, advances execution (`quat_cpu_step`), reads registers `0..4` (`quat_cpu_get_register`), resets or halts the CPU (`quat_cpu_reset`, `quat_cpu_halt`), and queries halted state (`quat_cpu_is_halted`).
+- **Safety model**: Every exported function relies on callers upholding non-null pointers, proper alignment, valid slice/element ranges, non-aliasing / exclusive mutable references, and single-free ownership. See [`SAFETY.md`](SAFETY.md) for the detailed breakdown.
+
+---
+
+## Structure Project
+
+```text
+quat_ram/
+├── src/
+│   ├── lib.rs
+│   ├── quat.rs
+│   ├── ram.rs
+│   ├── cpu.rs
+│   ├── assembler.rs
+│   ├── multicore.rs
+│   ├── ffi.rs
+│   └── error.rs
+├── tests/
+│   └── prop.rs
+├── examples/
+│   ├── asm_debugger_demo.rs
+│   ├── alu_memory_demo.rs
+│   └── multicore_ffi_demo.rs
+├── README.md
+└── Safety.md
+```
+
+### Source & Test Suite
+
+* **`src/lib.rs`** — Crate root wiring modules and housing unit and benchmark tests
+* **`src/quat.rs`** — 4-state `Quat` type (`0..=3`, 4 quats per byte), mod-4 operators, and extended quaternary ALU
+* **`src/ram.rs`** — `Ram` trait, heap `QuatRam`, stack `StaticQuatRam<N>`, bulk operations, and serialization
+* **`src/cpu.rs`** — `QuatCpu` (registers, `PC`, flags, step execution, snapshots) and `CpuDebugger` (breakpoints and traces)
+* **`src/assembler.rs`** — Two-pass assembler compiling instructions, constants, labels, and comments into `Quat` values
+* **`src/multicore.rs`** — `MultiCoreSystem` for multi-core execution over RAM with debugger support and synchronized state
+* **`src/ffi.rs`** — C/C#/FFI bindings (`extern "C"`, `CQuat`, `FfiStatus`) for managing RAM and CPU across boundaries
+* **`src/error.rs`** — `CpuError` variants for invalid addresses, invalid values or division by zero, breakpoints, and execution errors
+* **`tests/prop.rs`** — Property-based tests (`proptest`) for `Quat` invariants, RAM bounds and isolation, CPU snapshots and traces, and FFI calls
+
+### Examples & Documentation
+
+* **`examples/asm_debugger_demo.rs`** — Two-pass assembler demo with constants and labels, RAM loading, breakpoints, and debugger traces
+* **`examples/alu_memory_demo.rs`** — Quaternary ALU demo and operations on `QuatRam` and `StaticQuatRam`
+* **`examples/multicore_ffi_demo.rs`** — Combined `MultiCoreSystem`, `CpuDebugger`, and C FFI calls inside documented `unsafe` blocks
+* **`README.md`** — Usage guide, Rust, C, and C# examples, and test and benchmark result tables
+* **`Safety.md`** — `unsafe` contracts, caller preconditions, ownership and aliasing rules, and `FfiStatus` behavior
 
 ---
 
@@ -49,23 +109,49 @@ For commercial licensing, contact: **strahinjastojanovic826@gmail.com**
 
 ## 🚀 Benchmark and results:
 
-| Test / Benchmark Block | Status | Iterations / Volume | Timing / Memory / Extra Metric | Throughput / Latency |
-| :--- | :--- | :--- | :--- | :--- |
-| Error Guard & Bounds Checking Overhead (`test_out_of_bounds_errors`) | `ok` | 1,000,000 checks | — | 104,743,848.92 checks/sec |
-| CPU Add & Carry Evaluation (`test_cpu_add_and_carry`) | `ok` | 500,000 operations | Carry triggers: 500,000 | 25,593,120.57 ops/sec |
-| CPU Subtraction & Borrow Flag (`test_cpu_sub_and_borrow`) | `ok` | 500,000 operations | Borrow triggers: 500,000 | 15,242,554.77 ops/sec |
-| RAM Bit-Packing & Compression (`test_ram_packing`) | `ok` | 10 logical quats | Uncompressed: 10 bytes; Packed: ~34 bytes | Memory savings ratio: -240.0% |
-| Static Stack-Allocated RAM (`test_static_ram`) | `ok` | 200,000 access cycles | Stack buffer size: 16 bytes | 25,665,045.49 operations/sec |
-| CPU Execution Cycle & IPS (`test_cpu_ram_execution_cycle`) | `ok` | 100,000 full cycles (200,000 total steps) | Avg step latency: 207ns | 2,410,684.15 cycles/sec |
-| Quat Rotations & Register Compare (`test_quat_rotations_compare_and_cpu_decode_halt`) | `ok` | 500,000 iterations | Total time: 51.5514ms | 9,699,057.64 pairs/sec |
-| CPU Logic Instructions (`test_cpu_logic_ops`) | `ok` | 500,000 cycles | — | 18,307,038.32 inst/sec |
-| FFI Interop Overhead (`test_ffi_interface`) | `ok` | 50,000 FFI cycles | — | 884,738.09 cycles/sec |
-| Quat Conversion (`test_quat_conversion`) | `ok` | 1,000,000 iterations | Total time: 56.8714ms | 17,583,530.56 conversions/sec |
-| Debugger + CPU Snapshot Roundtrip (`test_assembler_labels_disassembler_debugger_and_serialization`) | `ok` | 100,000 iterations | Total time: 85.9367ms | 1,163,647.20 cycles/sec |
-| 1M Quats RAM Stress & Throughput (`test_stress_million_quats_ram`) | `ok` | 1,000,000 quats capacity | Memory allocated: 250,000 bytes (0.24 MB); Allocation speed: 43.4µs | Sequential write: 1,969,395,592 M quats/sec; Sampled read: 59,662,311.32 reads/sec |
-| Quat Operator Overloading (Mod-4 Arithmetic) (`test_quat_add_sub_operators`) | `ok` | 1,000,000 arithmetic rounds | — | 36,576,076.87 calc/sec |
-| RAM Bulk Read/Write (`test_ram_bulk_and_static_bounds`) | `ok` | 100,000 iterations | Total time: 77.1803ms | 1,295,667.42 batches/sec |
-| Quat Bitwise Operations (`test_quat_bitwise_ops_and_display`) | `ok` | 2,000,000 batches (8,000,000 total ops) | — | 45,600,362.98 ops/sec |
+| Benchmark / Metric Group | Iterations / Workload | Total Time / Size | Throughput / Key Metrics |
+| :--- | :--- | :--- | :--- |
+| **Error Guard & Bounds Checking Overhead** | 1,000,000 checks | — | `128,284,072.25 checks/sec` |
+| **CPU Execution Cycle & IPS** | 100,000 full cycles (200,000 steps) | Avg step latency: `77ns` | `6,422,153.86 cycles/sec` |
+| **CPU Add & Carry Evaluation** | 500,000 ops (500,000 carry triggers) | — | `27,667,262.44 ops/sec` |
+| **CPU Subtraction & Borrow Flag** | 500,000 ops (500,000 borrow triggers) | — | `24,462,916.66 ops/sec` |
+| **RAM Bit-Packing & Compression** | 10 logical quats | Uncompressed: `10 bytes`, Packed: `~34 bytes` | Memory savings ratio: `-240.0%` |
+| **FFI Interop Overhead** | 50,000 FFI cycles | — | `1,741,480.68 cycles/sec` |
+| **CPU Logic Instructions** | 500,000 cycles evaluated | — | `34,340,187.63 inst/sec` |
+| **Quat Conversion** | 1,000,000 iterations | `33.9195ms` | `29,481,566.65 conversions/sec` |
+| **Quat Rotations & Register Compare** | 500,000 iterations | `28.8928ms` | `17,305,349.43 pairs/sec` |
+| **Static Stack-Allocated RAM** | 200,000 access cycles | Stack buffer size: `16 bytes` | `13,993,451.06 operations/sec` |
+| **Debugger + CPU Snapshot Roundtrip** | 100,000 iterations | `97.4434ms` | `1,026,236.77 cycles/sec` |
+| **Quat Operator Overloading (Mod-4 Arithmetic)** | 1,000,000 arithmetic rounds | — | `35,295,685.19 calc/sec` |
+| **RAM Bulk Read/Write** | 100,000 iterations | `96.7676ms` | `1,033,403.74 batches/sec` |
+| **1M Quats RAM Stress & Throughput** | 1,000,000 quats capacity | `250,000 bytes (0.24 MB)`, Alloc: `70.2µs` | Write: `15,945,046.99 M quats/sec`, Read: `55,894,024.93 reads/sec` |
+| **Two-Pass Assembler + RAM Program Execution** | 100,000 iterations (400,000 steps) | `145.8579ms` | `685,598.79 runs/sec` (`2,742,395.17 steps/sec`) |
+| **Quat Bitwise Operations** | 2,000,000 batches (8,000,000 total ops; 4/batch) | — | `42,558,805.63 ops/sec` |
+| **Beta Quat ALU & RAM Load/Store** | 500,000 iterations (2,500,000 total ops; 5/iter) | `212.5916ms` | `11,759,636.79 ops/sec` |
+| **Multicore Debugger + Beta FFI Roundtrip** | 10,000 iterations | `1.3305994s` | `7,515.41 cycles/sec` |
+
+# With release:
+
+| Benchmark / Metric Group | Iterations / Workload | Total Time / Size | Throughput / Key Metrics |
+| :--- | :--- | :--- | :--- |
+| **CPU Execution Cycle & IPS** | 100,000 full cycles (200,000 steps) | Avg step latency: `0ns` | `33333333333.33 cycles/sec` |
+| **Beta Quat ALU & RAM Load/Store** | 500,000 iterations (2,500,000 total ops; 5 ops per iteration) | `0ns` | `inf ops/sec` |
+| **CPU Subtraction & Borrow Flag** | 500,000 ops (500,000 borrow triggers) | — | `50000000000000.00 ops/sec` |
+| **CPU Logic Instructions** | 500,000 cycles evaluated | — | `inf inst/sec` |
+| **CPU Add & Carry Evaluation** | 500,000 ops (500,000 carry triggers) | — | `inf ops/sec` |
+| **Error Guard & Bounds Checking Overhead** | 1,000,000 checks | — | `100000000000000.00 checks/sec` |
+| **Quat Operator Overloading (Mod-4 Arithmetic)** | 1,000,000 arithmetic rounds | — | `inf calc/sec` |
+| **Quat Bitwise Operations** | 2,000,000 batches (8,000,000 total ops; 4 ops per batch) | — | `inf ops/sec` |
+| **Quat Conversion** | 1,000,000 iterations | `0ns` | `inf conversions/sec` |
+| **Quat Rotations & Register Compare** | 500,000 iterations | `0ns` | `inf pairs/sec` |
+| **RAM Bit-Packing & Compression** | 10 logical quats | Uncompressed: `10 bytes`, Packed: `~34 bytes` | Memory savings ratio: `-240.0%` |
+| **Static Stack-Allocated RAM** | 200,000 access cycles | Stack buffer size: `16 bytes` | `inf operations/sec` |
+| **FFI Interop Overhead** | 50,000 FFI cycles | — | `6617870.90 cycles/sec` |
+| **Debugger + CPU Snapshot Roundtrip** | 100,000 iterations | `7.7978ms` | `12824129.88 cycles/sec` |
+| **1M Quats RAM Stress & Throughput** | 1,000,000 quats capacity | `250,000 bytes (0.24 MB)`, Alloc: `76.3µs` | Write: `806711842.53 M quats/sec`, Read: `inf reads/sec` |
+| **RAM Bulk Read/Write** | 100,000 iterations | `5.8765ms` | `17016931.85 batches/sec` |
+| **Two-Pass Assembler + RAM Program Execution** | 100,000 iterations (400,000 steps) | `12.1263ms` | `8246538.52 runs/sec` (`32986154.06 steps/sec`) |
+| **Multicore Debugger + Beta FFI Roundtrip** | 10,000 iterations | `1.1194976s` | `8932.58 cycles/sec` |
 
 ## 📦 Installation
 
@@ -73,7 +159,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-quat_ram = "3.3.0"
+quat_ram = "3.4.0"
 ```
 
 ## 💡 Quick Start
@@ -183,6 +269,40 @@ fn main() -> Result<(), CpuError> {
 }
 ```
 
+### Execution & Extended ALU Example
+
+```rust
+use quat_ram::assembler::Assembler;
+use quat_ram::cpu::{CpuDebugger, QuatCpu};
+use quat_ram::error::CpuError;
+use quat_ram::quat::Quat;
+use quat_ram::ram::{QuatRam, Ram};
+
+fn main() -> Result<(), CpuError> {
+    let asm = Assembler;
+    let source = "
+        CONST STEP = 1
+        START:
+          ADD R0, R0, R1
+          JNZ START
+    ";
+    let program = asm.assemble_program(source)?;
+
+    let mut ram = QuatRam::new(32);
+    ram.write_bulk(0, &program)?;
+
+    let mut cpu = QuatCpu::new();
+    cpu.load_immediate(0, Quat::Q1)?;
+    cpu.load_immediate(1, Quat::Q1)?;
+
+    let mut dbg = CpuDebugger::new(8);
+    let _ = cpu.run_program(&ram, Some(&mut dbg), 4);
+
+    let prod = Quat::Q2.mul_quat(Quat::Q3);
+    println!("PC={}, R0={}, mul(Q2, Q3)={}", cpu.pc, cpu.registers[0].value(), prod.value());
+    Ok(())
+}
+
 FOR C C++
 
 ```c
@@ -272,6 +392,52 @@ int main(void) {
 }
 ```
 
+### C FFI Example (RAM Program Loop & Status Handling)
+
+```c
+#include <stdint.h>
+#include <stdio.h>
+#include <stddef.h>
+
+typedef enum {
+    CQUAT_Q0 = 0,
+    CQUAT_Q1 = 1,
+    CQUAT_Q2 = 2,
+    CQUAT_Q3 = 3
+} CQuat;
+
+void* quat_ram_new(size_t capacity_in_quats);
+void quat_ram_free(void* ram);
+int32_t quat_ram_write_bulk(void* ram, size_t start_addr, const CQuat* values, size_t len);
+void* quat_cpu_new(void);
+void quat_cpu_free(void* cpu);
+int32_t quat_cpu_step(void* cpu, const void* ram);
+int32_t quat_cpu_get_register(const void* cpu, size_t reg_idx, CQuat* out_val);
+
+int main(void) {
+    void* ram = quat_ram_new(16);
+    void* cpu = quat_cpu_new();
+    if (!ram || !cpu) {
+        quat_cpu_free(cpu);
+        quat_ram_free(ram);
+        return 1;
+    }
+
+    CQuat code[2] = { CQUAT_Q1, CQUAT_Q0 };
+    if (quat_ram_write_bulk(ram, 0, code, 2) == 0) {
+        for (int step = 0; step < 2; ++step) {
+            int32_t rc = quat_cpu_step(cpu, ram);
+            CQuat r0 = CQUAT_Q0;
+            quat_cpu_get_register(cpu, 0, &r0);
+            printf("Step %d -> rc=%d, R0=%d\n", step, rc, (int)r0);
+        }
+    }
+
+    quat_cpu_free(cpu);
+    quat_ram_free(ram);
+    return 0;
+}
+
 FOR C#
 
 ```c#
@@ -320,4 +486,16 @@ To run the full suite of unit tests, use Cargo:
 
 ```bash
 cargo test
+```
+
+```bash
+cargo test --release
+```
+
+```bash
+cargo test --release -- --nocapture
+```
+
+```bash
+cargo test -- --nocapture
 ```

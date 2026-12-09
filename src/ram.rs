@@ -158,6 +158,22 @@ impl<const N: usize> StaticQuatRam<N> {
             capacity_in_quats,
         })
     }
+
+    /// Fills `len` quats starting at `start_addr` with `value`.
+    pub fn memset(
+        &mut self,
+        start_addr: usize,
+        len: usize,
+        value: Quat,
+    ) -> Result<(), CpuError> {
+        if start_addr.saturating_add(len) > self.capacity_in_quats {
+            return Err(CpuError::InvalidAddress);
+        }
+        for offset in 0..len {
+            self.write_quat(start_addr + offset, value)?;
+        }
+        Ok(())
+    }
 }
 
 pub trait Ram {
@@ -192,6 +208,32 @@ pub trait Ram {
         }
         Ok(out)
     }
+
+    /// Copies `len` quats from `src_addr` to `dst_addr` within the same RAM space,
+    /// handling overlapping ranges safely via a temporary buffer.
+    fn copy_range(
+        &mut self,
+        src_addr: usize,
+        dst_addr: usize,
+        len: usize,
+    ) -> Result<(), CpuError> {
+        if src_addr.saturating_add(len) > self.capacity()
+            || dst_addr.saturating_add(len) > self.capacity()
+        {
+            return Err(CpuError::InvalidAddress);
+        }
+        let temp = self.read_bulk(src_addr, len)?;
+        self.write_bulk(dst_addr, &temp)
+    }
+
+    /// Swaps two quaternary values at `addr_a` and `addr_b`.
+    fn swap_quats(&mut self, addr_a: usize, addr_b: usize) -> Result<(), CpuError> {
+        let a = self.read_quat(addr_a)?;
+        let b = self.read_quat(addr_b)?;
+        self.write_quat(addr_a, b)?;
+        self.write_quat(addr_b, a)
+    }
+    
 }
 
 impl Ram for QuatRam {

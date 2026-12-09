@@ -1,6 +1,6 @@
 [package]
 name = "quat_ram"
-version = "3.3.0"
+version = "3.4.0"
 edition = "2024"
 authors = ["Strale <strahinjastojanovic826@gmail.com>"]
 description = "Hardware-agnostic 2-bit quat RAM and CPU simulation library."
@@ -13,3 +13,6 @@ categories = ["emulators", "hardware-support", "memory-management", "data-struct
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+
+[dev-dependencies]
+proptest = "1"
